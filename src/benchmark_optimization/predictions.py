@@ -59,6 +59,8 @@ class PredictionSet:
     def __len__(self) -> int:
         return len(self.refs)
 
+    _fallback_keys: set[str] = field(default_factory=set, init=False, repr=False)
+
     def add(self, key: str, ref: str, model: str, hyp: str) -> None:
         # First reference seen for a key wins. Two manifests for the same clip
         # should carry the same reference; if they do not, that is a dataset
@@ -112,6 +114,7 @@ class PredictionSet:
             return canonicalize_numbers(out, lang) if numbers else out
 
         out = PredictionSet(language=lang)
+        out._fallback_keys = self._fallback_keys.copy()
         out.refs = {k: prep(v) for k, v in self.refs.items()}
         out.hyps = {k: {m: prep(h) for m, h in v.items()} for k, v in self.hyps.items()}
         return out
@@ -159,42 +162,55 @@ def load_manifest(
 ) -> PredictionSet:
     """Load one model's predictions.
 
-    ``model`` defaults to the file stem. Field names are detected from the
-    first row against the spellings in ``_KEY_FIELDS`` / ``_REF_FIELDS`` /
-    ``_HYP_FIELDS``, and can be overridden. Rows with no hypothesis field or a
-    null hypothesis are skipped, so a partial run loads cleanly.
+    ``model`` defaults to the file stem. Column names are inferred as usable
+    values appear and can be overridden. Rows with no hypothesis field or a
+    null hypothesis are skipped, so a partial run loads cleanly. A missing
+    or empty clip ID uses a file-and-row fallback. Collisions with fallback
+    IDs raise instead of joining unrelated predictions.
     """
     path = Path(path)
     model = model or path.stem
     ps = into if into is not None else PredictionSet(language=language)
 
-    rows = _iter_rows(path)
-    try:
-        first = next(rows)
-    except StopIteration:
-        return ps
-
-    kf = key_field or _pick(first, _KEY_FIELDS)
-    rf = ref_field or _pick(first, _REF_FIELDS)
-    hf = hyp_field or _pick(first, _HYP_FIELDS)
-    if hf is None or rf is None:
-        raise ValueError(
-            f"{path.name}: could not find reference/hypothesis columns in {sorted(first)}. "
+    def unknown_columns(columns):
+        return ValueError(
+            f"{path.name}: could not find reference/hypothesis columns in {sorted(columns)}. "
             f"Pass ref_field=/hyp_field= explicitly."
         )
 
-    for i, row in enumerate(_chain(first, rows)):
+    kf, rf, hf = key_field, ref_field, hyp_field
+    skipped_columns: set[str] | None = None
+    for i, row in enumerate(_iter_rows(path)):
+        if hf is None:
+            hf = _pick(row, _HYP_FIELDS)
+            if hf is None:
+                if skipped_columns is None:
+                    skipped_columns = set()
+                skipped_columns.update(row)
+                continue
         hyp = row.get(hf)
         if hyp is None:
             continue
-        key = str(row[kf]) if kf and row.get(kf) is not None else f"{path.stem}:{i}"
+
+        # A keyless row needs a fallback only for itself. Keep looking for
+        # a stable join key until we find one, retaining original row numbers.
+        kf = kf or _pick(row, _KEY_FIELDS)
+        rf = rf or _pick(row, _REF_FIELDS)
+        if rf is None:
+            raise unknown_columns(row)
+        raw_key = row.get(kf) if kf else None
+        missing_key = raw_key is None or raw_key == ""
+        key = f"{path.stem}:{i}" if missing_key else str(raw_key)
+        if key in ps._fallback_keys or (missing_key and key in ps.refs):
+            raise ValueError(f"{path.name}: fallback clip key {key!r} collides with another row. Supply unique clip IDs.")
+        if missing_key:
+            ps._fallback_keys.add(key)
         ps.add(key, row.get(rf) or "", model, hyp)
+
+    # Distinguish a partial run of all nulls from an unrecognized schema.
+    if hf is None and skipped_columns is not None and skipped_columns.isdisjoint(_HYP_FIELDS):
+        raise unknown_columns(skipped_columns)
     return ps
-
-
-def _chain(first, rest):
-    yield first
-    yield from rest
 
 
 def load_manifests(

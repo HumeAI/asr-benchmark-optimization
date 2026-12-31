@@ -76,6 +76,37 @@ def test_leading_unscored_row_keeps_original_row_numbers_and_empty_predictions(t
     assert ps.hyps == {"m:1": {"m": ""}}
 
 
+@pytest.mark.parametrize("hyp_field", [None, "decoded"])
+def test_unscored_row_can_establish_the_clip_key(tmp_path, hyp_field):
+    _write_manifest(tmp_path / "full.jsonl", LEADERBOARD_ROWS)
+    field = hyp_field or "pred_text"
+    rows = [
+        {"audio_filepath": "clip1", "id": 1, "text": "Mr. Smith spoke", field: None},
+        {"id": 7, "text": "unknown", field: "unknown"},
+        {"audio_filepath": "clip2", "id": 2, "text": "the report is adopted", field: "report"},
+    ]
+    _write_manifest(tmp_path / "partial.jsonl", rows)
+    ps = predictions.load_manifest(tmp_path / "full.jsonl")
+    predictions.load_manifest(tmp_path / "partial.jsonl", into=ps, hyp_field=hyp_field)
+
+    assert set(ps.refs) == {"clip1", "partial:1", "clip2"}
+    assert set(ps.hyps["clip1"]) == {"full"}
+    assert set(ps.hyps["clip2"]) == {"full", "partial"}
+
+
+def test_unscored_row_can_establish_the_reference_column(tmp_path):
+    path = tmp_path / "partial.jsonl"
+    rows = [
+        {"id": 0, "text": "skipped", "decoded": None},
+        {"id": 1, "ref": "other", "decoded": "one"},
+        {"id": 2, "text": "two", "ref": "other", "decoded": "two"},
+    ]
+    _write_manifest(path, rows)
+
+    ps = predictions.load_manifest(path, hyp_field="decoded")
+    assert ps.refs["2"] == "two"
+
+
 def test_all_null_run_leaves_other_models_untouched(tmp_path):
     p = tmp_path / "empty.jsonl"
     _write_manifest(p, [dict(row, pred_text=None) for row in LEADERBOARD_ROWS])

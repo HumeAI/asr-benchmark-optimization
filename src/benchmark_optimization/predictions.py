@@ -181,6 +181,10 @@ def load_manifest(
     kf, rf, hf = key_field, ref_field, hyp_field
     skipped_columns: set[str] | None = None
     for i, row in enumerate(_iter_rows(path)):
+        # An unscored row can still establish the file's key and reference
+        # columns. Keep looking for any column we haven't found yet.
+        kf = kf or _pick(row, _KEY_FIELDS)
+        rf = rf or _pick(row, _REF_FIELDS)
         if hf is None:
             hf = _pick(row, _HYP_FIELDS)
             if hf is None:
@@ -192,10 +196,6 @@ def load_manifest(
         if hyp is None:
             continue
 
-        # A keyless row needs a fallback only for itself. Keep looking for
-        # a stable join key until we find one, retaining original row numbers.
-        kf = kf or _pick(row, _KEY_FIELDS)
-        rf = rf or _pick(row, _REF_FIELDS)
         if rf is None:
             raise unknown_columns(row)
         raw_key = row.get(kf) if kf else None
